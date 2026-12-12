@@ -1,6 +1,5 @@
-use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{ExitCode, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
-use grafana_sso_mcp::config::{APP, Config, Dirs, Vars};
+use grafana_sso_mcp::config::{APP, Config};
 use grafana_sso_mcp::login::{LoginOptions, browser_login};
 use grafana_sso_mcp::proxy::{LoginFn, Proxy, new_secret};
 use grafana_sso_mcp::session;
@@ -39,15 +38,9 @@ enum Cmd {
     Logout,
 }
 
-/// Names from before the project was renamed; `up` migrates from them once.
-const LEGACY: &str = "mcp-grafana-chromeauth";
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let command = cli.command.unwrap_or(Cmd::Status);
-    if matches!(command, Cmd::Up) {
-        migrate_legacy_config();
-    }
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     match rt.block_on(run(command)) {
         Ok(code) => code,
@@ -65,7 +58,6 @@ async fn run(command: Cmd) -> Result<ExitCode> {
         Cmd::Up => up(&cfg).await,
         Cmd::Down => {
             stop_proc(&cfg.pid_file()).await.ok();
-            stop_legacy(&cfg).await.ok();
             println!("down");
             Ok(ExitCode::SUCCESS)
         }
@@ -199,14 +191,12 @@ async fn up(cfg: &Config) -> Result<ExitCode> {
             cfg.upstream_bin.display()
         );
     }
-    stop_legacy(cfg).await?; // an older server may hold the ports
     let pid_file = cfg.pid_file();
     if let Some(pid) = alive(&pid_file, &format!("{APP} serve")) {
         if exe_newer_than(&pid_file) {
             println!("binary is newer than the running server — restarting it");
             stop_proc(&pid_file).await?;
         } else if healthz(cfg).await {
-            retire_profiles(cfg);
             println!("up (pid {pid})");
             return Ok(ExitCode::SUCCESS);
         } else {
@@ -219,7 +209,6 @@ async fn up(cfg: &Config) -> Result<ExitCode> {
             cfg.healthz_port
         );
     }
-    retire_profiles(cfg);
 
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -384,63 +373,4 @@ async fn stop_proc(pid_file: &Path) -> Result<()> {
     }
     let _ = std::fs::remove_file(pid_file);
     Ok(())
-}
-
-/// Stop servers and keepers of older releases. A pid is only signalled while it still runs the
-/// old command, so a reused pid is left alone.
-async fn stop_legacy(cfg: &Config) -> Result<()> {
-    // the Go build of this project ran `grafana-sso-mcp -t streamable-http` under the same pid file
-    if alive(&cfg.pid_file(), "-t streamable-http").is_some()
-        && alive(&cfg.pid_file(), &format!("{APP} serve")).is_none()
-    {
-        stop_proc(&cfg.pid_file()).await?;
-    }
-    let dirs = Dirs::from_env(&Vars::from_process());
-    let old = dirs.state.join(LEGACY);
-    if old.is_dir() {
-        if alive(&old.join("keeper.pid"), "--chrome-auth-keeper").is_some() {
-            stop_proc(&old.join("keeper.pid")).await?;
-        }
-        if alive(
-            &old.join("server.pid"),
-            &format!("{LEGACY} -t streamable-http"),
-        )
-        .is_some()
-        {
-            stop_proc(&old.join("server.pid")).await?;
-        }
-        let _ = std::fs::remove_dir_all(&old);
-    }
-    Ok(())
-}
-
-/// Delete persistent SSO browser profiles that older releases kept next to the session cache.
-fn retire_profiles(cfg: &Config) {
-    let dirs = Dirs::from_env(&Vars::from_process());
-    let candidates: Vec<PathBuf> = [
-        cfg.cache.parent().map(|p| p.join("browser-profile")),
-        Some(dirs.config.join(LEGACY).join("browser-profile")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    for p in candidates {
-        if p.is_dir() && std::fs::remove_dir_all(&p).is_ok() {
-            println!("removed the old SSO browser profile ({})", p.display());
-        }
-    }
-}
-
-/// Move ~/.config/mcp-grafana-chromeauth to ~/.config/grafana-sso-mcp once (env + session).
-fn migrate_legacy_config() {
-    let vars = Vars::from_process();
-    if vars.get("MCP_GRAFANA_ENV").is_some() {
-        return;
-    }
-    let dirs = Dirs::from_env(&vars);
-    let (old, new) = (dirs.config.join(LEGACY), dirs.config.join(APP));
-    if old.is_dir() && !new.exists() && std::fs::rename(&old, &new).is_ok() {
-        println!("moved {} to {}", old.display(), new.display());
-        let _ = std::io::stdout().flush();
-    }
 }
