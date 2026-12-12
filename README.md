@@ -119,3 +119,7 @@ profile. Delete the old binary yourself.
 
 Apache-2.0, see [LICENSE](./LICENSE). Not affiliated with Grafana Labs;
 "Grafana" is their trademark.
+
+## Inspired by
+
+[code-acrobat/mcp-grafana-chromeauth](https://github.com/code-acrobat/mcp-grafana-chromeauth)
