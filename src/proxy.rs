@@ -292,10 +292,18 @@ impl Proxy {
             .unwrap_or("/")
             .to_string();
 
-        let s = match self.ensure_session().await {
+        let mut s = match self.ensure_session().await {
             Ok(s) => s,
             Err(m) => return message(StatusCode::UNAUTHORIZED, &m),
         };
+        // Renew a token that is due before using it. Grafana answers some writes (alert rule
+        // provisioning) with a 403, not a 401, when the token is due, so the 401 path below
+        // would never see them.
+        if chrono::Utc::now() >= s.expires_at && self.rotate(&s).await {
+            if let Some(cur) = self.current() {
+                s = cur;
+            }
+        }
         let mut resp = match self
             .send(&parts.method, &path_query, &parts.headers, &body, &s)
             .await
@@ -340,7 +348,8 @@ impl Proxy {
                 }
             }
         }
-        self.respond(resp)
+        self.respond(resp, &parts.method, parts.uri.path(), &parts.headers)
+            .await
     }
 
     fn discard(&self, dead: &Session) {
@@ -365,8 +374,15 @@ impl Proxy {
             .is_some_and(|got| constant_time_eq(got.as_bytes(), want.as_bytes()))
     }
 
-    fn respond(&self, resp: reqwest::Response) -> Response {
-        let mut out = Response::builder().status(resp.status());
+    async fn respond(
+        &self,
+        resp: reqwest::Response,
+        method: &Method,
+        path: &str,
+        req_headers: &HeaderMap,
+    ) -> Response {
+        let status = resp.status();
+        let mut out = Response::builder().status(status);
         for (name, value) in resp.headers() {
             if is_hop_by_hop(name) || name == header::SET_COOKIE {
                 continue; // session cookies stay in the proxy
@@ -385,7 +401,23 @@ impl Proxy {
             }
             out = out.header(name, value);
         }
-        out.body(Body::from_stream(resp.bytes_stream()))
+        let body = if status.is_client_error() || status.is_server_error() {
+            // Error answers are small: read them so the log shows what Grafana said.
+            let bytes = resp.bytes().await.unwrap_or_default();
+            let names: Vec<&str> = req_headers.keys().map(|k| k.as_str()).collect();
+            tracing::warn!(
+                %method,
+                path,
+                status = status.as_u16(),
+                body = %String::from_utf8_lossy(&bytes[..bytes.len().min(300)]),
+                request_headers = ?names,
+                "Grafana answered with an error"
+            );
+            Body::from(bytes)
+        } else {
+            Body::from_stream(resp.bytes_stream())
+        };
+        out.body(body)
             .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
     }
 }
