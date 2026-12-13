@@ -95,6 +95,17 @@ async fn fake_grafana(hits: Arc<Hits>) -> String {
                 }
             }),
         )
+        // Like Grafana's alert rule provisioning: a due token gets 403 on a write, not 401.
+        .route(
+            "/api/v1/provisioning/alert-rules",
+            post(|h: HeaderMap| async move {
+                match token(&h).as_str() {
+                    t if accepted(t) => StatusCode::CREATED,
+                    "due" => StatusCode::FORBIDDEN,
+                    _ => StatusCode::UNAUTHORIZED,
+                }
+            }),
+        )
         .route(
             "/api/datasources/proxy/1/q",
             get(|| async { (StatusCode::UNAUTHORIZED, "datasource says no") }),
@@ -457,4 +468,29 @@ async fn login_redirect_detection() {
     assert!(case(302, "https://g.example.com/grafana/oauth2/start"));
     assert!(!case(301, "https://g.example.com/grafana/d/abc/"));
     assert!(!case(302, ""));
+}
+
+#[tokio::test]
+async fn due_token_is_renewed_before_a_write() {
+    let s = setup(Some("due"), None).await;
+    let mut saved = session::load(&s.cache, &s.grafana).unwrap();
+    saved.expires_at = chrono::Utc::now() - Duration::minutes(1);
+    session::save(&s.cache, &saved).unwrap();
+    let r = client()
+        .post(format!("{}/api/v1/provisioning/alert-rules", s.proxy))
+        .bearer_auth(SECRET)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    assert_eq!(s.hits.rotate.load(Ordering::SeqCst), 1);
+    assert_eq!(cached(&s).as_deref(), Some("rotated"));
+}
+
+#[tokio::test]
+async fn fresh_token_is_not_renewed() {
+    let s = setup(Some("live"), None).await;
+    assert_eq!(fetch(&s, "/api/search").await.status(), 200);
+    assert_eq!(s.hits.rotate.load(Ordering::SeqCst), 0);
 }

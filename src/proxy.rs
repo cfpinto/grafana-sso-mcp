@@ -292,10 +292,18 @@ impl Proxy {
             .unwrap_or("/")
             .to_string();
 
-        let s = match self.ensure_session().await {
+        let mut s = match self.ensure_session().await {
             Ok(s) => s,
             Err(m) => return message(StatusCode::UNAUTHORIZED, &m),
         };
+        // Renew a token that is due before using it. Grafana answers some writes (alert rule
+        // provisioning) with a 403, not a 401, when the token is due, so the 401 path below
+        // would never see them.
+        if chrono::Utc::now() >= s.expires_at && self.rotate(&s).await {
+            if let Some(cur) = self.current() {
+                s = cur;
+            }
+        }
         let mut resp = match self
             .send(&parts.method, &path_query, &parts.headers, &body, &s)
             .await
