@@ -22,16 +22,17 @@ own Grafana session, which you get by logging in through your normal SSO page
 - **No silent re-login.** When Grafana ends the session (logout, idle timeout,
   maximum lifetime), the tool call fails with a clear message and the next one
   opens the login window again. Your organisation's session rules stay in force.
-- **Locked to the MCP server.** The proxy listens on 127.0.0.1 and accepts only
-  requests that carry a random secret made at each start and given only to the
-  MCP server. Other local programs cannot borrow your session through it.
+- **Proxy locked to the MCP server.** The auth proxy listens on 127.0.0.1 and
+  accepts only requests that carry a random secret made at each start and given
+  only to the MCP server. Other local programs cannot use it to reach Grafana
+  directly (but see [Risks to know](#risks-to-know) for the MCP endpoint).
 - **Read-only by default.** Write tools are opt-in, one by one. Prometheus and
   Loki query-cost guardrails are on (`enforce`).
 
 ## Install
 
-Needs Rust, Go (to build the official MCP server) and Chrome, Brave, Edge or
-Chromium.
+Runs on macOS and Linux. Needs Rust, Go (to build the official MCP server) and
+Chrome, Brave, Edge or Chromium.
 
 ```bash
 git clone https://github.com/cfpinto/grafana-sso-mcp.git
@@ -39,10 +40,11 @@ cd grafana-sso-mcp
 ./install.sh            # installs grafana-sso-mcp and mcp-grafana into ~/.local/bin
 ```
 
-`install.sh` builds mcp-grafana from the official source at the tag in
-`MCP_GRAFANA_VERSION`. It changes no upstream code; it only raises the
-dependency versions listed in `DEP_BUMPS` when the tag ships a known
-vulnerability.
+`install.sh` builds mcp-grafana from the official source at the release set by
+`MCP_GRAFANA_TAG` at the top of the script (override it with
+`MCP_GRAFANA_TAG=vX.Y.Z ./install.sh`). It changes no upstream code; it only
+raises the dependency versions listed in `DEP_BUMPS` when that release ships a
+known vulnerability.
 
 ## Use
 
@@ -104,16 +106,10 @@ Grafana still decides what you may do: the tools act with your own role.
 ## Development
 
 ```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test                 # unit tests and proxy tests against a fake Grafana
-cargo clippy --all-targets
 ```
-
-## Moving from mcp-grafana-chromeauth
-
-`grafana-sso-mcp up` moves `~/.config/mcp-grafana-chromeauth` to
-`~/.config/grafana-sso-mcp` once (your env file and session keep working), stops
-the old server and session keeper, and deletes the old persistent browser
-profile. Delete the old binary yourself.
 
 ## License
 
