@@ -41,6 +41,12 @@ enum Cmd {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let command = cli.command.unwrap_or(Cmd::Status);
+    if !matches!(command, Cmd::Serve) {
+        // Exit quietly when the reader goes away (`status | head -1`), like other Unix tools.
+        // Rust ignores SIGPIPE by default, which turns that case into a println! panic. The
+        // server keeps the default: its sockets must not kill it when a client disconnects.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    }
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     match rt.block_on(run(command)) {
         Ok(code) => code,
